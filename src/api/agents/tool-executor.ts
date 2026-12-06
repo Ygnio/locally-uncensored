@@ -160,6 +160,27 @@ export type AuditHook =
       errorHint?: string
     }
 
+
+/** Recover the model's nested-path form only when every edit names one exact file. */
+function normalizeFileEditRequest(req: ExecutionRequest): ExecutionRequest {
+  const { args } = req
+  if (req.toolName !== 'file_edit' || !args || Object.hasOwn(args, 'path')
+    || ['old_string', 'new_string', 'replace_all'].some(key => Object.hasOwn(args, key))
+    || !Array.isArray(args.edits) || args.edits.length === 0) return req
+
+  let path: string | undefined
+  const edits: ToolArgs[] = []
+  for (const raw of args.edits as unknown[]) {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return req
+    const { path: nested, ...edit } = raw as ToolArgs
+    if (typeof nested !== 'string' || !nested.trim() || (path !== undefined && path !== nested)) return req
+    path = nested
+    edits.push(edit)
+  }
+
+  return { ...req, args: { ...args, path, edits } }
+}
+
 export interface ExecutorOptions {
   /** Fires when a call transitions to running. */
   onStart?: (req: ExecutionRequest) => void
@@ -187,7 +208,7 @@ export async function executeParallel(
 
   // Tag each request with its side-effect key up front so tests can inspect
   // the schedule and the audit recorder sees consistent keys.
-  const tagged = requests.map((req) => ({
+  const tagged = requests.map(normalizeFileEditRequest).map((req) => ({
     req,
     key: deriveSideEffectKey(req.toolName, req.args),
   }))
