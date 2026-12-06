@@ -355,3 +355,42 @@ describe('the duration is the tool\'s own time, not the approval wait (Gegenprob
     expect(out.durationMs).toBeLessThan(100)
   })
 })
+
+describe('file_edit with path inside edits', () => {
+  const schema: JsonSchema = {
+    type: 'object',
+    properties: { path: { type: 'string' }, edits: { type: 'array' } },
+    required: ['path'],
+  }
+  const edit = (path: string) => ({ path, old_string: 'before', new_string: 'after' })
+
+  it('makes the recovered path visible to scheduling, approval and dispatch', async () => {
+    const approve = vi.fn<ExecutorRuntime['awaitApproval']>(async () => true)
+    const execute = vi.fn<ExecutorRuntime['execute']>(async () => 'Edited fixture (1 replacement).')
+    const runtime = makeRuntime({ getTool: (name) => ({ name, inputSchema: schema }), awaitApproval: approve, execute })
+    const args = { edits: [edit('fixture.txt'), edit('fixture.txt')] }
+    const [out] = await executeParallel([req('edit', 'file_edit', args)], runtime)
+    const expected = { path: 'fixture.txt', edits: [
+      { old_string: 'before', new_string: 'after' },
+      { old_string: 'before', new_string: 'after' },
+    ] }
+    expect(out.status).toBe('completed')
+    expect(out.sideEffectKey).toBe('file_write:fixture.txt')
+    expect(approve.mock.calls[0]?.[0].args).toEqual(expected)
+    expect(execute.mock.calls[0]?.[1]).toEqual(expected)
+    expect(args.edits[0].path).toBe('fixture.txt')
+  })
+
+  it.each([
+    [edit('a.txt'), edit('b.txt')],
+    [edit('a.txt'), { old_string: 'x', new_string: 'y' }],
+    [edit('   ')],
+  ])('does not dispatch edits whose destination is ambiguous (%j)', async (...edits) => {
+    const execute = vi.fn<ExecutorRuntime['execute']>(async () => 'unexpected')
+    const runtime = makeRuntime({ getTool: (name) => ({ name, inputSchema: schema }), execute })
+    const [out] = await executeParallel([req('edit', 'file_edit', { edits })], runtime)
+    expect(out.status).toBe('failed')
+    expect(out.error).toContain('path')
+    expect(execute).not.toHaveBeenCalled()
+  })
+})
